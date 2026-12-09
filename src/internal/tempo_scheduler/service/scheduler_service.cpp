@@ -258,7 +258,10 @@ void SchedulerService::run() {
 			}
 		}
 
-		if (wake_) {
+		if (waitTicks == 0) {
+			// Another batch is due. Give other tasks a tick before continuing.
+			vTaskDelay(1);
+		} else if (wake_) {
 			(void)wake_.take(waitTicks);
 		} else {
 			vTaskDelay(waitTicks);

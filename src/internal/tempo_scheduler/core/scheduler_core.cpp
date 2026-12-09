@@ -4,6 +4,7 @@
 
 namespace {
 constexpr int64_t kRetryDelaySeconds = 1;
+constexpr size_t kMaxDuePerPass = 32;
 
 bool isMoonEventSchedule(const TempoSchedule &schedule) {
 	return schedule.kind == ScheduleKind::Moonrise || schedule.kind == ScheduleKind::Moonset;
@@ -130,15 +131,16 @@ void SchedulerCore::drainPendingSchedules(const DateTime &nowUtc) {
 			continue;
 		}
 		JobRecord &record = jobs_[slotIndex];
+		if (!record.pendingSchedule) {
+			continue;
+		}
 		record.pendingSchedule = false;
 		if (!record.occupied || record.canceled || record.paused || record.runningCount > 0) {
 			record.hasNext = false;
 			continue;
 		}
-		const DateTime fromUtc =
-		    isMoonEventSchedule(record.schedule) && !clockValid(record.scheduleFromUtc)
-		        ? nowUtc
-		        : record.scheduleFromUtc;
+		// A job queued before the wall clock became valid has no history to replay.
+		const DateTime fromUtc = clockValid(record.scheduleFromUtc) ? record.scheduleFromUtc : nowUtc;
 		if (computeNextForJob(record, fromUtc) && !pushDue(slotIndex, record)) {
 			record.hasNext = false;
 		}
@@ -373,14 +375,10 @@ SchedulerResult<void> SchedulerCore::refreshSchedules(
 				// Its retry is already in the due heap.
 				continue;
 			}
-			if (!clockValid(nowUtc)) {
-				(void)queueScheduling(index, nowUtc);
-				continue;
-			}
 		}
 
-		record.pendingSchedule = false;
 		if (record.runningCount > 0 && record.overlap != OverlapPolicy::AllowParallel) {
+			record.pendingSchedule = false;
 			record.refreshPending = true;
 			record.queuedWhileRunning = false;
 			record.hasNext = false;
@@ -388,6 +386,12 @@ SchedulerResult<void> SchedulerCore::refreshSchedules(
 			continue;
 		}
 
+		if (!clockValid(nowUtc)) {
+			(void)queueScheduling(index, nowUtc);
+			continue;
+		}
+
+		record.pendingSchedule = false;
 		record.refreshPending = false;
 		record.hasNext = false;
 		record.nextRunUtc = DateTime{};
@@ -629,8 +633,7 @@ void SchedulerCore::dispatchDue(const DateTime &nowUtc, IExecutorResolver &execu
 		(void)refreshSchedules(nowUtc, true, true);
 	}
 	drainPendingSchedules(nowUtc);
-	pruneInvalidDueEntries();
-	while (!dueHeap_.empty()) {
+	for (size_t processed = 0; processed < kMaxDuePerPass; ++processed) {
 		pruneInvalidDueEntries();
 		if (dueHeap_.empty()) {
 			break;
