@@ -184,6 +184,111 @@ void testManySchedulesAtSameTimestamp() {
 	       "all jobs sharing one due timestamp should be submitted");
 }
 
+void testRecurringSchedulesWaitForValidClock(bool refreshOnRecovery) {
+	Tempo tempo;
+	initTempo(tempo);
+	const DateTime invalidUtc{};
+	const DateTime syncedUtc = tempo.fromLocal(2026, 12, 9, 10, 36, 6);
+	const DateTime firstDueUtc = tempo.fromLocal(2026, 12, 9, 11, 0, 0);
+	const DateTime overdueOneShotUtc = tempo.addMinutes(syncedUtc, -1);
+
+	SchedulerCore core(tempo, tempo.fromUtc(2024, 1, 1).epochSeconds);
+	RecordingExecutor executor(true);
+	TestExecutorResolver executors(&executor, nullptr);
+	SchedulerJobOptions options;
+	options.mode = SchedulerJobMode::Inline;
+
+	int recurringRuns = 0;
+	int oneShotRuns = 0;
+	const auto recurring = core.addJob(
+	    TempoSchedule::weeklyAtLocal(0x7f, 11, 0), options, callbackFor(recurringRuns), invalidUtc
+	);
+	const auto oneShot = core.addJob(
+	    TempoSchedule::onceUtc(overdueOneShotUtc), options, callbackFor(oneShotRuns), invalidUtc
+	);
+	expect(recurring.ok() && oneShot.ok(), "jobs should register before time synchronization");
+	expect(core.refreshAllSchedules(invalidUtc).ok(), "refresh should accept an invalid clock");
+	JobInfo info{};
+	expect(core.getJobInfo(recurring.value, info).ok() && !info.hasNext,
+	       "refresh with an invalid clock should leave the recurring schedule pending");
+	core.dispatchDue(invalidUtc, executors);
+	expect(recurringRuns == 0 && oneShotRuns == 0, "dispatch should wait for a valid clock");
+
+	if (refreshOnRecovery) {
+		expect(core.refreshAllSchedules(syncedUtc).ok(), "refresh on clock recovery should succeed");
+	}
+	core.dispatchDue(syncedUtc, executors);
+	expect(recurringRuns == 0, "clock recovery should not replay recurring jobs from 1970");
+	expect(oneShotRuns == 1, "clock recovery should honor an overdue absolute one-shot");
+	expect(core.getJobInfo(recurring.value, info).ok() && info.hasNext &&
+	           tempo.isEqual(info.nextRunUtc, firstDueUtc),
+	       "the next occurrence should be calculated from valid wall time");
+
+	core.dispatchDue(firstDueUtc, executors);
+	expect(recurringRuns == 1 && oneShotRuns == 1,
+	       "the first real occurrence should run once after synchronization");
+}
+
+void testRefreshSupersedesQueuedSchedule() {
+	Tempo tempo;
+	initTempo(tempo);
+	const DateTime beforeRefresh = tempo.fromLocal(2026, 11, 1, 10, 0, 0);
+	const DateTime refreshedUtc = tempo.fromLocal(2026, 12, 9, 10, 0, 0);
+	const DateTime firstDueUtc = tempo.fromLocal(2026, 12, 9, 11, 0, 0);
+
+	SchedulerCore core(tempo, 0);
+	RecordingExecutor executor(true);
+	TestExecutorResolver executors(&executor, nullptr);
+	SchedulerJobOptions options;
+	options.mode = SchedulerJobMode::Inline;
+	options.startPaused = true;
+
+	int runs = 0;
+	const auto job = core.addJob(
+	    TempoSchedule::weeklyAtLocal(0x7f, 11, 0), options, callbackFor(runs), beforeRefresh
+	);
+	expect(job.ok() && core.resumeJob(job.value, beforeRefresh).ok(),
+	       "resuming a paused job should queue scheduling");
+	expect(core.refreshAllSchedules(refreshedUtc).ok(), "refresh should recalculate the schedule");
+
+	core.dispatchDue(refreshedUtc, executors);
+	JobInfo info{};
+	expect(runs == 0 && core.getJobInfo(job.value, info).ok() && info.hasNext &&
+	           tempo.isEqual(info.nextRunUtc, firstDueUtc),
+	       "draining the old pending entry should keep the refreshed schedule");
+}
+
+void testOverdueRecurringDispatchIsBounded() {
+	Tempo tempo;
+	initTempo(tempo);
+	const DateTime registeredUtc = tempo.fromLocal(2026, 1, 1, 10, 0, 0);
+	const DateTime firstDueUtc = tempo.fromLocal(2026, 1, 1, 11, 0, 0);
+	const DateTime dispatchUtc = tempo.addDays(firstDueUtc, 79);
+
+	SchedulerCore core(tempo, 0);
+	RecordingExecutor executor(true);
+	TestExecutorResolver executors(&executor, nullptr);
+	SchedulerJobOptions options;
+	options.mode = SchedulerJobMode::Inline;
+	int runs = 0;
+	const auto job = core.addJob(
+	    TempoSchedule::weeklyAtLocal(0x7f, 11, 0), options, callbackFor(runs), registeredUtc
+	);
+	expect(job.ok(), "overdue recurring job should be accepted");
+
+	core.dispatchDue(dispatchUtc, executors);
+	int64_t nextDueEpoch = 0;
+	expect(runs == 32 && core.nextDueEpoch(nextDueEpoch) &&
+	           nextDueEpoch == tempo.addDays(firstDueUtc, 32).epochSeconds,
+	       "one pass should dispatch one batch and retain the next overdue occurrence");
+	core.dispatchDue(dispatchUtc, executors);
+	core.dispatchDue(dispatchUtc, executors);
+	core.dispatchDue(dispatchUtc, executors);
+	expect(runs == 80 && core.nextDueEpoch(nextDueEpoch) &&
+	           nextDueEpoch == tempo.addDays(dispatchUtc, 1).epochSeconds,
+	       "later passes should drain the backlog without losing or repeating occurrences");
+}
+
 void testRejectedSubmissionsRetryWithoutLoss() {
 	Tempo tempo;
 	initTempo(tempo);
@@ -446,6 +551,10 @@ void testCompletionPublicationRetriesUntilAccepted() {
 int main() {
 	testTwoSchedulesAtSameTimestamp();
 	testManySchedulesAtSameTimestamp();
+	testRecurringSchedulesWaitForValidClock(false);
+	testRecurringSchedulesWaitForValidClock(true);
+	testRefreshSupersedesQueuedSchedule();
+	testOverdueRecurringDispatchIsBounded();
 	testRejectedSubmissionsRetryWithoutLoss();
 	testCompletionPublicationRetriesUntilAccepted();
 	testLunarDispatchAcrossRefreshAndRetry(SchedulerJobMode::Inline);
