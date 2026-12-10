@@ -1,6 +1,6 @@
 # Tempo
 
-> Current version: **v0.3.1**. Strata is pinned to **v0.1.4**.
+> Current version: **v0.3.2**. Strata is pinned to **v0.1.4**.
 
 Tempo is a time, calendar, sun, moon, and scheduling toolkit for ESP32.
 
@@ -22,7 +22,7 @@ Tempo helps you keep UTC-first time logic explicit in Arduino ESP32 projects whi
 
 ## Install
 
-Tempo `0.3.1` requires Strata `v0.1.4`.
+Tempo `0.3.2` requires Strata `v0.1.4`.
 
 ### PlatformIO
 
@@ -33,7 +33,7 @@ board = esp32dev
 framework = arduino
 
 lib_deps =
-  https://github.com/ZekStack/tempo.git#v0.3.1
+  https://github.com/ZekStack/tempo.git#v0.3.2
   https://github.com/ZekStack/strata.git#v0.1.4
 
 build_flags =
@@ -178,7 +178,7 @@ scheduler.schedule(TempoSchedule::dailyAt(8, 30), options, []() {});
 | Memory policy | `PreferExternal` by default for movable storage and task stacks |
 | Dependencies | Strata `v0.1.4` |
 | Exceptions | Not used for public error handling |
-| Status | `0.3.1` |
+| Status | `0.3.2` |
 
 ## License
 
